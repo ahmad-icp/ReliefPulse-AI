@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.models import CaseStatus, DuplicateDecisionType, Priority
+from app.models import AssignmentStatus, CaseStatus, DuplicateDecisionType, Priority
 
 
 class ContactInput(BaseModel):
@@ -151,6 +151,70 @@ class DuplicateDecisionResponse(BaseModel):
     case_status: CaseStatus
     case_version: int
     decided_at: datetime
+
+
+class TriageRuleView(BaseModel):
+    code: str
+    explanation: str
+
+
+class TriageView(BaseModel):
+    assessment_id: UUID
+    recommended_priority: Priority
+    effective_priority: Priority
+    rationale: str
+    rules: list[TriageRuleView]
+    override_reason: str | None = None
+
+
+class PriorityOverrideRequest(BaseModel):
+    version: int = Field(ge=1)
+    priority: Priority
+    reason: str = Field(min_length=10, max_length=500)
+
+
+class MatchRecommendation(BaseModel):
+    center_id: UUID
+    center_name: str
+    team_id: UUID
+    team_name: str
+    score: float
+    explanations: list[str]
+
+
+class AssignmentCreate(BaseModel):
+    case_id: UUID
+    center_id: UUID
+    team_id: UUID
+    case_version: int = Field(ge=1)
+    inventory_versions: dict[UUID, int]
+
+
+class AssignmentView(BaseModel):
+    id: UUID
+    case_id: UUID
+    center_id: UUID
+    team_id: UUID
+    status: AssignmentStatus
+    version: int
+    created_at: datetime
+
+
+class AssignmentStatusRequest(BaseModel):
+    version: int = Field(ge=1)
+    status: AssignmentStatus
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class ResourceAvailability(BaseModel):
+    inventory_item_id: UUID
+    center_id: UUID
+    center_name: str
+    district: str
+    category: str
+    available_quantity: int
+    reserved_quantity: int
+    version: int
 
 
 class LoginRequest(BaseModel):

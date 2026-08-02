@@ -7,15 +7,21 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import DomainError
 from app.core.security import create_token, verify_password
-from app.dependencies import Coordinator, Session
+from app.dependencies import Coordinator, OperationsUser, Session
+from app.dispatch import ResourceOption, rank_resources
+from app.dispatch.state_machine import CASE_STATUS_FOR_ASSIGNMENT, ensure_assignment_transition
 from app.duplicates import DuplicateFeatures, contact_fingerprint, score_duplicate
 from app.models import (
+    Assessment,
+    Assignment,
+    AssignmentEvent,
+    AssignmentStatus,
     AuditLog,
     Case,
     CaseStatus,
@@ -23,15 +29,25 @@ from app.models import (
     Contact,
     DuplicateCandidate,
     DuplicateDecision,
+    FieldTeam,
     Household,
+    InventoryItem,
+    InventoryTransaction,
     Need,
     OutboxEvent,
     Priority,
+    ReliefCenter,
     Report,
     ReportSource,
+    ServiceCapability,
+    TeamStatus,
+    TriggeredRule,
     User,
 )
 from app.schemas import (
+    AssignmentCreate,
+    AssignmentStatusRequest,
+    AssignmentView,
     CaseDetail,
     CaseList,
     CasePatch,
@@ -41,14 +57,20 @@ from app.schemas import (
     DuplicateDecisionResponse,
     DuplicateEvidence,
     LoginRequest,
+    MatchRecommendation,
+    PriorityOverrideRequest,
     PublicStatus,
     ReportCreate,
     ReportCreated,
+    ResourceAvailability,
     TimelineEvent,
     TokenResponse,
+    TriageRuleView,
+    TriageView,
     VerifyRequest,
 )
 from app.state_machine import ensure_transition
+from app.triage import TriageFacts, evaluate_triage
 
 router = APIRouter()
 
@@ -162,6 +184,37 @@ async def detect_candidates(
                 reason="One or more possible duplicate reports require coordinator review",
             )
         )
+
+
+async def assess_case(
+    session: AsyncSession, case: Case, report: Report, household: Household, actor_id: UUID
+) -> Assessment:
+    needs = list((await session.scalars(select(Need).where(Need.case_id == case.id))).all())
+    result = evaluate_triage(
+        TriageFacts(
+            summary=report.summary,
+            needs=tuple(f"{need.category} {need.description}" for need in needs),
+            vulnerable_count=household.vulnerable_count,
+        )
+    )
+    assessment = Assessment(
+        case_id=case.id,
+        priority=result.priority,
+        assessor_id=actor_id,
+        rationale="Deterministic recommendation from recorded case facts",
+    )
+    session.add(assessment)
+    await session.flush()
+    session.add_all(
+        [
+            TriggeredRule(
+                assessment_id=assessment.id, rule_code=rule.code, explanation=rule.explanation
+            )
+            for rule in result.rules
+        ]
+    )
+    case.priority = result.priority
+    return assessment
 
 
 @router.get("/health/live")
@@ -413,6 +466,7 @@ async def verify_case(
         )
     ensure_transition(case.status, CaseStatus.VERIFIED)
     previous = case.status
+    await assess_case(session, case, report, household, user.id)
     case.status = CaseStatus.VERIFIED
     case.version += 1
     session.add(
@@ -616,3 +670,528 @@ async def decide_duplicate(
         case_version=case.version,
         decided_at=decision.created_at,
     )
+
+
+@router.get("/cases/{case_id}/triage", response_model=TriageView)
+async def case_triage(case_id: UUID, _: Coordinator, session: Session) -> TriageView:
+    case, _, _, _ = await load_case(session, case_id)
+    assessment = await session.scalar(
+        select(Assessment)
+        .where(Assessment.case_id == case_id, Assessment.idempotency_key.is_(None))
+        .order_by(Assessment.created_at.desc())
+    )
+    if assessment is None:
+        raise DomainError("ASSESSMENT_NOT_FOUND", "Case has not been assessed yet", 404)
+    rules = list(
+        (
+            await session.scalars(
+                select(TriggeredRule).where(TriggeredRule.assessment_id == assessment.id)
+            )
+        ).all()
+    )
+    override = await session.scalar(
+        select(Assessment)
+        .where(Assessment.case_id == case_id, Assessment.idempotency_key.is_not(None))
+        .order_by(Assessment.created_at.desc())
+    )
+    return TriageView(
+        assessment_id=assessment.id,
+        recommended_priority=assessment.priority,
+        effective_priority=case.priority,
+        rationale=assessment.rationale,
+        rules=[TriageRuleView(code=rule.rule_code, explanation=rule.explanation) for rule in rules],
+        override_reason=override.rationale if override else None,
+    )
+
+
+@router.post("/cases/{case_id}/priority-override", response_model=TriageView)
+async def override_priority(
+    case_id: UUID,
+    payload: PriorityOverrideRequest,
+    user: Coordinator,
+    session: Session,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
+) -> TriageView:
+    case, _, _, _ = await load_case(session, case_id)
+    prior = await session.scalar(
+        select(Assessment).where(Assessment.idempotency_key == idempotency_key)
+    )
+    if prior:
+        if prior.case_id != case_id or prior.priority != payload.priority:
+            raise DomainError(
+                "IDEMPOTENCY_KEY_REUSED", "Idempotency key belongs to another override", 409
+            )
+        return await case_triage(case_id, user, session)
+    if case.version != payload.version:
+        raise DomainError(
+            "VERSION_CONFLICT", "Case was changed by another user; reload and retry", 409
+        )
+    case.priority = payload.priority
+    case.version += 1
+    assessment = Assessment(
+        case_id=case.id,
+        priority=payload.priority,
+        assessor_id=user.id,
+        rationale=f"Coordinator override: {payload.reason}",
+        idempotency_key=idempotency_key,
+    )
+    session.add(assessment)
+    await session.flush()
+    session.add(
+        TriggeredRule(
+            assessment_id=assessment.id, rule_code="MANUAL_OVERRIDE", explanation=payload.reason
+        )
+    )
+    session.add(
+        AuditLog(
+            actor_id=user.id,
+            action="PRIORITY_OVERRIDDEN",
+            entity_type="case",
+            entity_id=case.id,
+            detail=payload.reason,
+        )
+    )
+    await session.commit()
+    return await case_triage(case_id, user, session)
+
+
+async def build_matches(case: Case, session: AsyncSession) -> list[MatchRecommendation]:
+    report = await session.get(Report, case.report_id)
+    household = await session.get(Household, report.household_id)
+    needs = list((await session.scalars(select(Need).where(Need.case_id == case.id))).all())
+    requested_quantities: dict[str, int] = {}
+    for need in needs:
+        requested_quantities[need.category] = requested_quantities.get(need.category, 0) + (
+            need.quantity or 1
+        )
+    centers = list((await session.scalars(select(ReliefCenter))).all())
+    options: list[ResourceOption] = []
+    for center in centers:
+        capabilities = frozenset(
+            (
+                await session.scalars(
+                    select(ServiceCapability.category).where(
+                        ServiceCapability.center_id == center.id
+                    )
+                )
+            ).all()
+        )
+        inventory_rows = list(
+            (
+                await session.scalars(
+                    select(InventoryItem).where(InventoryItem.center_id == center.id)
+                )
+            ).all()
+        )
+        inventory = {
+            item.category: item.available_quantity - item.reserved_quantity
+            for item in inventory_rows
+        }
+        teams = list(
+            (await session.scalars(select(FieldTeam).where(FieldTeam.center_id == center.id))).all()
+        )
+        for team in teams:
+            active = await session.scalar(
+                select(func.count(Assignment.id)).where(
+                    Assignment.team_id == team.id,
+                    Assignment.status.in_(
+                        (AssignmentStatus.ASSIGNED, AssignmentStatus.IN_PROGRESS)
+                    ),
+                )
+            )
+            options.append(
+                ResourceOption(
+                    center_id=str(center.id),
+                    center_name=center.name,
+                    team_id=str(team.id),
+                    team_name=team.name,
+                    requested_quantities=requested_quantities,
+                    capabilities=capabilities,
+                    available_inventory=inventory,
+                    team_available=team.status == TeamStatus.AVAILABLE,
+                    center_operational=center.is_operational,
+                    same_district=center.district.casefold() == household.district.casefold(),
+                    active_assignments=int(active or 0),
+                )
+            )
+    return [
+        MatchRecommendation(
+            center_id=UUID(option.center_id),
+            center_name=option.center_name,
+            team_id=UUID(option.team_id),
+            team_name=option.team_name,
+            score=option.score,
+            explanations=list(option.explanations),
+        )
+        for option in rank_resources(options)
+    ]
+
+
+@router.post("/cases/{case_id}/match", response_model=list[MatchRecommendation])
+async def match_case(
+    case_id: UUID,
+    user: Coordinator,
+    session: Session,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
+) -> list[MatchRecommendation]:
+    case, _, _, _ = await load_case(session, case_id)
+    prior_event = await session.scalar(
+        select(CaseStatusEvent).where(CaseStatusEvent.idempotency_key == idempotency_key)
+    )
+    if prior_event and prior_event.case_id != case_id:
+        raise DomainError("IDEMPOTENCY_KEY_REUSED", "Idempotency key belongs to another match", 409)
+    recommendations = await build_matches(case, session)
+    if not recommendations:
+        if case.status == CaseStatus.VERIFIED:
+            previous = case.status
+            ensure_transition(previous, CaseStatus.WAITLISTED)
+            case.status = CaseStatus.WAITLISTED
+            case.version += 1
+            session.add(
+                CaseStatusEvent(
+                    case_id=case.id,
+                    from_status=previous,
+                    to_status=case.status,
+                    reason="No eligible operational resource is currently available",
+                    actor_id=user.id,
+                    idempotency_key=idempotency_key,
+                )
+            )
+            await session.commit()
+        return []
+    if case.status in (
+        CaseStatus.VERIFIED,
+        CaseStatus.WAITLISTED,
+        CaseStatus.REASSIGNMENT_NEEDED,
+    ):
+        previous = case.status
+        ensure_transition(previous, CaseStatus.MATCHED)
+        case.status = CaseStatus.MATCHED
+        case.version += 1
+        session.add(
+            CaseStatusEvent(
+                case_id=case.id,
+                from_status=previous,
+                to_status=case.status,
+                reason="Coordinator generated eligible resource recommendations",
+                actor_id=user.id,
+                idempotency_key=idempotency_key,
+            )
+        )
+        session.add(
+            AuditLog(
+                actor_id=user.id,
+                action="CASE_MATCHED",
+                entity_type="case",
+                entity_id=case.id,
+                detail="Constraint-first recommendations generated",
+            )
+        )
+        await session.commit()
+    elif case.status != CaseStatus.MATCHED:
+        raise DomainError("INVALID_CASE_TRANSITION", "Case must be verified before matching", 409)
+    return recommendations
+
+
+@router.get("/resources/availability", response_model=list[ResourceAvailability])
+async def resource_availability(_: Coordinator, session: Session) -> list[ResourceAvailability]:
+    rows = (
+        await session.execute(
+            select(InventoryItem, ReliefCenter)
+            .join(ReliefCenter, ReliefCenter.id == InventoryItem.center_id)
+            .where(ReliefCenter.is_operational.is_(True))
+            .order_by(ReliefCenter.name, InventoryItem.category)
+        )
+    ).all()
+    return [
+        ResourceAvailability(
+            inventory_item_id=item.id,
+            center_id=center.id,
+            center_name=center.name,
+            district=center.district,
+            category=item.category,
+            available_quantity=item.available_quantity,
+            reserved_quantity=item.reserved_quantity,
+            version=item.version,
+        )
+        for item, center in rows
+    ]
+
+
+def assignment_view(assignment: Assignment) -> AssignmentView:
+    return AssignmentView(
+        id=assignment.id,
+        case_id=assignment.case_id,
+        center_id=assignment.center_id,
+        team_id=assignment.team_id,
+        status=assignment.status,
+        version=assignment.version,
+        created_at=assignment.created_at,
+    )
+
+
+@router.get("/assignments", response_model=list[AssignmentView])
+async def list_assignments(_: OperationsUser, session: Session) -> list[AssignmentView]:
+    assignments = list(
+        (
+            await session.scalars(
+                select(Assignment).order_by(Assignment.created_at.desc()).limit(100)
+            )
+        ).all()
+    )
+    return [assignment_view(item) for item in assignments]
+
+
+@router.post("/assignments", response_model=AssignmentView, status_code=201)
+async def create_assignment(
+    payload: AssignmentCreate,
+    user: Coordinator,
+    session: Session,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
+) -> AssignmentView:
+    prior = await session.scalar(
+        select(Assignment).where(Assignment.idempotency_key == idempotency_key)
+    )
+    if prior:
+        if (
+            prior.case_id != payload.case_id
+            or prior.team_id != payload.team_id
+            or prior.center_id != payload.center_id
+        ):
+            raise DomainError(
+                "IDEMPOTENCY_KEY_REUSED", "Idempotency key belongs to another assignment", 409
+            )
+        return assignment_view(prior)
+    case = await session.scalar(select(Case).where(Case.id == payload.case_id).with_for_update())
+    team = await session.scalar(
+        select(FieldTeam).where(FieldTeam.id == payload.team_id).with_for_update()
+    )
+    center = await session.get(ReliefCenter, payload.center_id)
+    if case is None or team is None or center is None or team.center_id != center.id:
+        raise DomainError(
+            "ASSIGNMENT_OPTION_NOT_FOUND", "Selected center or team is unavailable", 404
+        )
+    if case.version != payload.case_version:
+        raise DomainError("VERSION_CONFLICT", "Case was changed; rematch before assigning", 409)
+    if (
+        case.status != CaseStatus.MATCHED
+        or team.status != TeamStatus.AVAILABLE
+        or not center.is_operational
+    ):
+        raise DomainError("STALE_MATCH", "Selected match is no longer operationally eligible", 409)
+    needs = list((await session.scalars(select(Need).where(Need.case_id == case.id))).all())
+    capabilities = set(
+        (
+            await session.scalars(
+                select(ServiceCapability.category).where(ServiceCapability.center_id == center.id)
+            )
+        ).all()
+    )
+    if not {need.category.casefold() for need in needs} <= {
+        item.casefold() for item in capabilities
+    }:
+        raise DomainError(
+            "CAPABILITY_UNAVAILABLE", "Center cannot fulfill all required services", 409
+        )
+    required_quantities: dict[str, int] = {}
+    for need in needs:
+        category = need.category.casefold()
+        required_quantities[category] = required_quantities.get(category, 0) + (need.quantity or 1)
+    locked_inventory: list[tuple[InventoryItem, int]] = []
+    for category, quantity in required_quantities.items():
+        item = await session.scalar(
+            select(InventoryItem)
+            .where(
+                InventoryItem.center_id == center.id,
+                func.lower(InventoryItem.category) == category,
+            )
+            .with_for_update()
+        )
+        if item is None or payload.inventory_versions.get(item.id) != item.version:
+            raise DomainError("STALE_INVENTORY", "Inventory changed; rematch before assigning", 409)
+        if item.available_quantity - item.reserved_quantity < quantity:
+            raise DomainError(
+                "INVENTORY_UNAVAILABLE", "Required inventory is no longer available", 409
+            )
+        locked_inventory.append((item, quantity))
+    assignment = Assignment(
+        case_id=case.id,
+        center_id=center.id,
+        team_id=team.id,
+        status=AssignmentStatus.ASSIGNED,
+        approved_by=user.id,
+        idempotency_key=idempotency_key,
+    )
+    session.add(assignment)
+    await session.flush()
+    for item, quantity in locked_inventory:
+        item.reserved_quantity += quantity
+        item.version += 1
+        session.add(
+            InventoryTransaction(
+                inventory_item_id=item.id,
+                assignment_id=assignment.id,
+                quantity=quantity,
+                transaction_type="RESERVATION",
+            )
+        )
+    previous = case.status
+    ensure_transition(previous, CaseStatus.ASSIGNED)
+    case.status = CaseStatus.ASSIGNED
+    case.version += 1
+    team.status = TeamStatus.DEPLOYED
+    team.version += 1
+    session.add(
+        CaseStatusEvent(
+            case_id=case.id,
+            from_status=previous,
+            to_status=case.status,
+            reason=f"Assigned to {team.name} at {center.name}",
+            actor_id=user.id,
+        )
+    )
+    session.add(
+        AssignmentEvent(
+            assignment_id=assignment.id,
+            from_status=None,
+            to_status=assignment.status,
+            reason="Coordinator approved assignment",
+            actor_id=user.id,
+            idempotency_key=idempotency_key,
+        )
+    )
+    session.add(
+        AuditLog(
+            actor_id=user.id,
+            action="ASSIGNMENT_CREATED",
+            entity_type="assignment",
+            entity_id=assignment.id,
+            detail="Inventory reserved in assignment transaction",
+        )
+    )
+    await session.commit()
+    return assignment_view(assignment)
+
+
+@router.post("/assignments/{assignment_id}/status", response_model=AssignmentView)
+async def update_assignment_status(
+    assignment_id: UUID,
+    payload: AssignmentStatusRequest,
+    user: OperationsUser,
+    session: Session,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
+) -> AssignmentView:
+    prior = await session.scalar(
+        select(AssignmentEvent).where(AssignmentEvent.idempotency_key == idempotency_key)
+    )
+    assignment = await session.scalar(
+        select(Assignment).where(Assignment.id == assignment_id).with_for_update()
+    )
+    if assignment is None:
+        raise DomainError("ASSIGNMENT_NOT_FOUND", "Assignment was not found", 404)
+    if prior:
+        if prior.assignment_id != assignment.id or prior.to_status != payload.status:
+            raise DomainError(
+                "IDEMPOTENCY_KEY_REUSED", "Idempotency key belongs to another update", 409
+            )
+        return assignment_view(assignment)
+    if assignment.version != payload.version:
+        raise DomainError("VERSION_CONFLICT", "Assignment changed; reload and retry", 409)
+    ensure_assignment_transition(assignment.status, payload.status)
+    case = await session.scalar(select(Case).where(Case.id == assignment.case_id).with_for_update())
+    previous_assignment, previous_case = assignment.status, case.status
+    assignment.status = payload.status
+    assignment.version += 1
+    target_case = CASE_STATUS_FOR_ASSIGNMENT[payload.status]
+    ensure_transition(previous_case, target_case)
+    case.status = target_case
+    case.version += 1
+    session.add(
+        AssignmentEvent(
+            assignment_id=assignment.id,
+            from_status=previous_assignment,
+            to_status=assignment.status,
+            reason=payload.reason,
+            actor_id=user.id,
+            idempotency_key=idempotency_key,
+        )
+    )
+    session.add(
+        CaseStatusEvent(
+            case_id=case.id,
+            from_status=previous_case,
+            to_status=case.status,
+            reason=payload.reason,
+            actor_id=user.id,
+        )
+    )
+    if payload.status == AssignmentStatus.DELIVERED:
+        transactions = list(
+            (
+                await session.scalars(
+                    select(InventoryTransaction).where(
+                        InventoryTransaction.assignment_id == assignment.id,
+                        InventoryTransaction.transaction_type == "RESERVATION",
+                    )
+                )
+            ).all()
+        )
+        for transaction in transactions:
+            item = await session.scalar(
+                select(InventoryItem)
+                .where(InventoryItem.id == transaction.inventory_item_id)
+                .with_for_update()
+            )
+            item.reserved_quantity -= transaction.quantity
+            item.available_quantity -= transaction.quantity
+            item.version += 1
+            session.add(
+                InventoryTransaction(
+                    inventory_item_id=item.id,
+                    assignment_id=assignment.id,
+                    quantity=transaction.quantity,
+                    transaction_type="DELIVERY",
+                )
+            )
+    elif payload.status == AssignmentStatus.REASSIGNMENT_NEEDED:
+        transactions = list(
+            (
+                await session.scalars(
+                    select(InventoryTransaction).where(
+                        InventoryTransaction.assignment_id == assignment.id,
+                        InventoryTransaction.transaction_type == "RESERVATION",
+                    )
+                )
+            ).all()
+        )
+        for transaction in transactions:
+            item = await session.scalar(
+                select(InventoryItem)
+                .where(InventoryItem.id == transaction.inventory_item_id)
+                .with_for_update()
+            )
+            item.reserved_quantity -= transaction.quantity
+            item.version += 1
+            session.add(
+                InventoryTransaction(
+                    inventory_item_id=item.id,
+                    assignment_id=assignment.id,
+                    quantity=transaction.quantity,
+                    transaction_type="RELEASE",
+                )
+            )
+    if payload.status in (AssignmentStatus.CLOSED, AssignmentStatus.REASSIGNMENT_NEEDED):
+        team = await session.get(FieldTeam, assignment.team_id)
+        team.status = TeamStatus.AVAILABLE
+        team.version += 1
+    session.add(
+        AuditLog(
+            actor_id=user.id,
+            action="ASSIGNMENT_STATUS_UPDATED",
+            entity_type="assignment",
+            entity_id=assignment.id,
+            detail=payload.reason,
+        )
+    )
+    await session.commit()
+    return assignment_view(assignment)

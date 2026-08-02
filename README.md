@@ -44,6 +44,11 @@ The explicit seed command creates this **development-only** account:
 - Email: `coordinator@reliefpulse.local`
 - Password: `ReliefPulseDev!2026`
 
+The same explicit seed command creates a field responder:
+
+- Email: `responder@reliefpulse.local`
+- Password: `ReliefPulseDev!2026`
+
 No production account is created automatically.
 
 ## URLs and ports
@@ -52,6 +57,7 @@ No production account is created automatically.
 | --- | --- |
 | Public web app | http://localhost:3000 |
 | Coordinator operations | http://localhost:3000/operations |
+| Field responder view | http://localhost:3000/field |
 | FastAPI / OpenAPI | http://localhost:8000/docs |
 | Liveness / readiness | http://localhost:8000/api/v1/health/live and `/ready` |
 | PostgreSQL / Redis | localhost:5432 / localhost:6379 |
@@ -82,6 +88,14 @@ The critical browser flow lives in `tests/e2e/manual-workflow.spec.ts` and is in
 
 All operational endpoints use `/api/v1`. Write operations use typed Pydantic schemas; report creation and verification require `Idempotency-Key`. Responses include `X-Request-ID`; domain failures use `{ "error": { "code", "message", "retryable", "request_id" } }`. Coordinator cases use cursor pagination, integer record versions, and bearer authentication. Database entities are mapped to explicit response schemas.
 
+Operational follow-up endpoints include:
+
+- `GET /cases/{case_id}/triage` and `POST /cases/{case_id}/priority-override`
+- `POST /cases/{case_id}/match` and `GET /resources/availability`
+- `GET|POST /assignments` and `POST /assignments/{assignment_id}/status`
+
+Matching only returns eligible recommendations. Creating an assignment is a separate coordinator-approved transaction that locks current records, verifies versions and capabilities, reserves inventory, assigns the field team, and appends case, assignment, and audit events.
+
 ## Troubleshooting
 
 - **Readiness returns 503:** verify PostgreSQL is healthy and `DATABASE_URL` matches `.env`; use `docker compose logs postgres api`.
@@ -91,6 +105,6 @@ All operational endpoints use `/api/v1`. Write operations use typed Pydantic sch
 
 ## Current phase and limitations
 
-Phase 1 plus the second recommended follow-up now includes deterministic, candidate-only duplicate detection and recorded coordinator link/dismiss decisions. It deliberately excludes live Qwen, speech, embeddings, maps, notifications, offline synchronization, resource inventory, matching, and dispatch. It does not automatically merge households or reject aid eligibility. Docker-backed integration and end-to-end tests require a host with Docker, which is the supported reproducible environment.
+The manual operational foundation now includes deterministic explainable triage, candidate-only duplicate detection, recorded coordinator decisions, resource and inventory availability, constraint-first matching, transactional reservations, field-team assignments, and delivered/closed status tracking. It deliberately excludes live Qwen, speech, embeddings, maps, notifications, and offline synchronization. It does not automatically merge households, reject aid eligibility, or autonomously dispatch teams. Docker-backed integration and end-to-end tests require a host with Docker, which is the supported reproducible environment.
 
-Recommended next scope: transparent deterministic triage, inventory/resource matching with transactional reservations, field assignments, and richer database-backed integration and browser workflow coverage before any live AI provider is enabled.
+Recommended next scope: expand PostgreSQL concurrency and browser workflow coverage, add offline synchronization and notification adapters, and run the documented failure drills before any live AI provider is enabled.

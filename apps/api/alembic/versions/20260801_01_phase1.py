@@ -1,4 +1,5 @@
 """Phase 1 normalized operational schema."""
+
 from alembic import op
 from app.models import Base
 

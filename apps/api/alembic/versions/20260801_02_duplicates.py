@@ -1,7 +1,6 @@
 """Add human-supervised duplicate candidates and decisions."""
 
 from alembic import op
-
 from app.models import DuplicateCandidate, DuplicateDecision
 
 revision = "20260801_02"

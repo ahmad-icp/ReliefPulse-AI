@@ -44,3 +44,6 @@ def require_roles(*allowed: str):
 
 
 Coordinator = Annotated[User, Depends(require_roles("administrator", "coordinator"))]
+OperationsUser = Annotated[
+    User, Depends(require_roles("administrator", "coordinator", "field_responder"))
+]
