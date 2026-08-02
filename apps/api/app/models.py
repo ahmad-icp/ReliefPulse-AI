@@ -2,7 +2,18 @@ import enum
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -37,9 +48,18 @@ class Priority(str, enum.Enum):
     P3 = "P3"
 
 
+class DuplicateDecisionType(str, enum.Enum):
+    LINK = "LINK"
+    DISMISS = "DISMISS"
+
+
 class TimestampMixin:
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
 
 
 class User(Base, TimestampMixin):
@@ -60,8 +80,12 @@ class Role(Base):
 
 class UserRole(Base):
     __tablename__ = "user_roles"
-    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    role_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True
+    )
 
 
 class Incident(Base, TimestampMixin):
@@ -88,7 +112,9 @@ class Household(Base, TimestampMixin):
 class Contact(Base, TimestampMixin):
     __tablename__ = "contacts"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    household_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("households.id", ondelete="CASCADE"), index=True)
+    household_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("households.id", ondelete="CASCADE"), index=True
+    )
     name: Mapped[str] = mapped_column(String(160))
     phone: Mapped[str] = mapped_column(String(32))
     preferred_language: Mapped[str] = mapped_column(String(12), default="en")
@@ -105,9 +131,15 @@ class Report(Base, TimestampMixin):
     __tablename__ = "reports"
     __table_args__ = (UniqueConstraint("idempotency_key", name="uq_reports_idempotency_key"),)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    incident_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("incidents.id"), index=True)
-    household_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("households.id"), index=True)
-    source_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("report_sources.id"))
+    incident_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("incidents.id"), index=True
+    )
+    household_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("households.id"), index=True
+    )
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("report_sources.id")
+    )
     tracking_code: Mapped[str] = mapped_column(String(20), unique=True, index=True)
     idempotency_key: Mapped[str] = mapped_column(String(128))
     summary: Mapped[str] = mapped_column(Text)
@@ -117,7 +149,9 @@ class Report(Base, TimestampMixin):
 class Case(Base, TimestampMixin):
     __tablename__ = "cases"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    report_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("reports.id"), unique=True)
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("reports.id"), unique=True
+    )
     status: Mapped[CaseStatus] = mapped_column(Enum(CaseStatus, name="case_status"), index=True)
     priority: Mapped[Priority] = mapped_column(Enum(Priority, name="priority"), default=Priority.P2)
     coordinator_notes: Mapped[str | None] = mapped_column(Text)
@@ -128,7 +162,9 @@ class Case(Base, TimestampMixin):
 class Need(Base, TimestampMixin):
     __tablename__ = "needs"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id", ondelete="CASCADE"), index=True)
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cases.id", ondelete="CASCADE"), index=True
+    )
     category: Mapped[str] = mapped_column(String(60))
     description: Mapped[str] = mapped_column(String(500))
     quantity: Mapped[int | None] = mapped_column(Integer)
@@ -138,9 +174,15 @@ class CaseStatusEvent(Base):
     __tablename__ = "case_status_events"
     __table_args__ = (Index("ix_case_events_case_created", "case_id", "created_at"),)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id", ondelete="CASCADE"))
-    from_status: Mapped[CaseStatus | None] = mapped_column(Enum(CaseStatus, name="case_status", create_type=False))
-    to_status: Mapped[CaseStatus] = mapped_column(Enum(CaseStatus, name="case_status", create_type=False))
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cases.id", ondelete="CASCADE")
+    )
+    from_status: Mapped[CaseStatus | None] = mapped_column(
+        Enum(CaseStatus, name="case_status", create_type=False)
+    )
+    to_status: Mapped[CaseStatus] = mapped_column(
+        Enum(CaseStatus, name="case_status", create_type=False)
+    )
     reason: Mapped[str] = mapped_column(String(500))
     actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True)
@@ -150,16 +192,22 @@ class CaseStatusEvent(Base):
 class Assessment(Base, TimestampMixin):
     __tablename__ = "assessments"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.id"), index=True)
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cases.id"), index=True
+    )
     priority: Mapped[Priority] = mapped_column(Enum(Priority, name="priority", create_type=False))
-    assessor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    assessor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id")
+    )
     rationale: Mapped[str] = mapped_column(Text)
 
 
 class TriggeredRule(Base):
     __tablename__ = "triggered_rules"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    assessment_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("assessments.id", ondelete="CASCADE"), index=True)
+    assessment_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assessments.id", ondelete="CASCADE"), index=True
+    )
     rule_code: Mapped[str] = mapped_column(String(80))
     explanation: Mapped[str] = mapped_column(String(500))
 
@@ -183,3 +231,44 @@ class OutboxEvent(Base):
     payload: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DuplicateCandidate(Base):
+    __tablename__ = "duplicate_candidates"
+    __table_args__ = (
+        UniqueConstraint("case_id", "candidate_case_id", name="uq_duplicate_candidate_pair"),
+        Index("ix_duplicate_candidates_case_score", "case_id", "score"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cases.id", ondelete="CASCADE")
+    )
+    candidate_case_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cases.id", ondelete="CASCADE")
+    )
+    score: Mapped[float] = mapped_column(Numeric(5, 4))
+    phone_score: Mapped[float] = mapped_column(Numeric(5, 4))
+    location_score: Mapped[float] = mapped_column(Numeric(5, 4))
+    name_score: Mapped[float] = mapped_column(Numeric(5, 4))
+    household_score: Mapped[float] = mapped_column(Numeric(5, 4))
+    time_score: Mapped[float] = mapped_column(Numeric(5, 4))
+    needs_score: Mapped[float] = mapped_column(Numeric(5, 4))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DuplicateDecision(Base):
+    __tablename__ = "duplicate_decisions"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_duplicate_decision_idempotency"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    candidate_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("duplicate_candidates.id", ondelete="CASCADE"), unique=True
+    )
+    decision: Mapped[DuplicateDecisionType] = mapped_column(
+        Enum(DuplicateDecisionType, name="duplicate_decision_type")
+    )
+    reason: Mapped[str] = mapped_column(String(500))
+    decided_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

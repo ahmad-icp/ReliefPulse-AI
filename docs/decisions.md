@@ -14,3 +14,6 @@ Public creation and verification require idempotency keys. Cases carry integer v
 
 ## Privacy boundary
 Public tracking returns only tracking code, status, generic message, and update time. Names, contacts, locations, needs, notes, and internal identifiers remain behind coordinator authorization.
+
+## Candidate-only duplicate detection
+New reports are blocked against reports from the prior seven days by normalized contact number or district. Eligible pairs receive an explainable weighted score from contact, locality, household name and size, time window, and need-description overlap. The threshold only creates a candidate: it never merges, rejects, closes, or changes aid eligibility. An authorized coordinator must record a reason to link or dismiss a candidate, and that decision is idempotent and audited.

@@ -11,6 +11,7 @@ class AIProvider(Protocol):
 
 class MockAIProvider:
     """Deterministic adapter for contract testing; Phase 1 does not call it operationally."""
+
     async def transcribe(self, audio: bytes) -> str:
         return "mock transcript"
 

@@ -2,7 +2,7 @@
 
 > **Every distress signal. The right response.**
 
-ReliefPulse AI is a multilingual, human-supervised disaster-relief coordination platform. Phase 1 provides a production-minded foundation and complete manual workflow: structured public intake, privacy-safe tracking, authenticated coordinator review, corrections, verification, and immutable status/audit events.
+ReliefPulse AI is a multilingual, human-supervised disaster-relief coordination platform. The current foundation provides structured public intake, privacy-safe tracking, authenticated coordinator review, corrections, verification, explainable duplicate candidates, and immutable status/audit events.
 
 ## Architecture
 
@@ -91,6 +91,6 @@ All operational endpoints use `/api/v1`. Write operations use typed Pydantic sch
 
 ## Current phase and limitations
 
-Phase 1 deliberately excludes live Qwen, speech, embeddings, maps, notifications, offline synchronization, duplicate scoring, resource inventory, matching, and dispatch. It does not perform automatic eligibility rejection. Docker-backed integration and end-to-end tests require a host with Docker, which is the supported reproducible environment.
+Phase 1 plus the second recommended follow-up now includes deterministic, candidate-only duplicate detection and recorded coordinator link/dismiss decisions. It deliberately excludes live Qwen, speech, embeddings, maps, notifications, offline synchronization, resource inventory, matching, and dispatch. It does not automatically merge households or reject aid eligibility. Docker-backed integration and end-to-end tests require a host with Docker, which is the supported reproducible environment.
 
-Recommended Phase 2 scope: transparent deterministic triage, candidate-only duplicate detection, inventory/resource matching with transactional reservations, field assignments, and richer database-backed integration and browser workflow coverage before any live AI provider is enabled.
+Recommended next scope: transparent deterministic triage, inventory/resource matching with transactional reservations, field assignments, and richer database-backed integration and browser workflow coverage before any live AI provider is enabled.

@@ -22,8 +22,12 @@ async def seed() -> None:
         email = "coordinator@reliefpulse.local"
         user = await session.scalar(select(User).where(User.email == email))
         if user is None:
-            user = User(email=email, full_name="Development Coordinator",
-                        password_hash=hash_password("ReliefPulseDev!2026"), roles=[roles["coordinator"]])
+            user = User(
+                email=email,
+                full_name="Development Coordinator",
+                password_hash=hash_password("ReliefPulseDev!2026"),
+                roles=[roles["coordinator"]],
+            )
             session.add(user)
         await session.commit()
         print(f"Seeded development user: {email}")

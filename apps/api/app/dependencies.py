@@ -16,14 +16,18 @@ bearer = HTTPBearer(auto_error=False)
 Session = Annotated[AsyncSession, Depends(get_session)]
 
 
-async def current_user(session: Session, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> User:
+async def current_user(
+    session: Session, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
+) -> User:
     if credentials is None:
         raise DomainError("AUTHENTICATION_REQUIRED", "Authentication is required", 401)
     try:
         payload = decode_token(credentials.credentials)
         user_id = UUID(str(payload["sub"]))
     except (jwt.PyJWTError, KeyError, ValueError) as exc:
-        raise DomainError("INVALID_TOKEN", "Authentication token is invalid or expired", 401) from exc
+        raise DomainError(
+            "INVALID_TOKEN", "Authentication token is invalid or expired", 401
+        ) from exc
     user = await session.scalar(select(User).where(User.id == user_id, User.is_active.is_(True)))
     if user is None:
         raise DomainError("INVALID_TOKEN", "Authentication token is invalid or expired", 401)
@@ -35,6 +39,8 @@ def require_roles(*allowed: str):
         if not ({role.name for role in user.roles} & set(allowed)):
             raise DomainError("FORBIDDEN", "You do not have permission for this operation", 403)
         return user
+
     return check
+
 
 Coordinator = Annotated[User, Depends(require_roles("administrator", "coordinator"))]

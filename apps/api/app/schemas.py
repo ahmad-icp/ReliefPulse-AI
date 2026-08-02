@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.models import CaseStatus, Priority
+from app.models import CaseStatus, DuplicateDecisionType, Priority
 
 
 class ContactInput(BaseModel):
@@ -118,6 +118,39 @@ class TimelineEvent(BaseModel):
     to_status: CaseStatus
     reason: str
     created_at: datetime
+
+
+class DuplicateEvidence(BaseModel):
+    phone: float
+    location: float
+    name: float
+    household_size: float
+    time_window: float
+    described_needs: float
+    explanations: list[str]
+
+
+class DuplicateCandidateView(BaseModel):
+    id: UUID
+    score: float
+    evidence: DuplicateEvidence
+    decision: DuplicateDecisionType | None
+    candidate: CaseSummary
+
+
+class DuplicateDecisionRequest(BaseModel):
+    candidate_id: UUID
+    decision: DuplicateDecisionType
+    reason: str = Field(min_length=5, max_length=500)
+    version: int = Field(ge=1)
+
+
+class DuplicateDecisionResponse(BaseModel):
+    candidate_id: UUID
+    decision: DuplicateDecisionType
+    case_status: CaseStatus
+    case_version: int
+    decided_at: datetime
 
 
 class LoginRequest(BaseModel):
